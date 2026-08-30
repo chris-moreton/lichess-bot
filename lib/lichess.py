@@ -45,6 +45,7 @@ logger = logging.getLogger(__name__)
 
 MAX_CHAT_MESSAGE_LEN = 140  # The maximum characters in a chat message.
 API_TIMEOUT_SECONDS = 2
+API_RETRY_MAX_SECONDS = 60
 
 
 class Stop:
@@ -110,6 +111,13 @@ def is_final(exception: Exception) -> bool:
             or stop.force_quit)
 
 
+def move_retry_seconds(retry_budget: datetime.timedelta | None) -> float:
+    """Clamp a move's clock-derived retry budget to the generic API ceiling."""
+    if retry_budget is None:
+        return API_RETRY_MAX_SECONDS
+    return min(API_RETRY_MAX_SECONDS, max(0, retry_budget.total_seconds()))
+
+
 def backoff_handler(details: BackoffDetails) -> None:
     """Log exceptions inside functions with the backoff decorator."""
     args = details["args"]
@@ -166,7 +174,7 @@ class Lichess:
 
     @backoff.on_exception(backoff.constant,
                           (RemoteDisconnected, RequestsConnectionError, HTTPError, ReadTimeout),
-                          max_time=60,
+                          max_time=API_RETRY_MAX_SECONDS,
                           interval=0.1,
                           giveup=is_final,
                           on_backoff=backoff_handler,
@@ -390,7 +398,7 @@ class Lichess:
             self._api_post_once("move", game_id, move_text,
                                 params={"offeringDraw": str(move.draw_offered).lower()})
 
-        max_retry_seconds = 60 if retry_budget is None else max(0, retry_budget.total_seconds())
+        max_retry_seconds = move_retry_seconds(retry_budget)
         retry = backoff.on_exception(backoff.constant,
                                      (RemoteDisconnected, RequestsConnectionError, HTTPError, ReadTimeout),
                                      max_time=max_retry_seconds,

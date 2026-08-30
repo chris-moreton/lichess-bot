@@ -97,6 +97,14 @@ def test_make_move_does_not_retry_without_clock_budget(monkeypatch: pytest.Monke
     assert attempts == 1
 
 
+def test_move_retry_budget_retains_generic_sixty_second_ceiling() -> None:
+    """Long game clocks must not turn a short API outage into minutes of retries."""
+    assert lichess.move_retry_seconds(seconds(600)) == 60
+    assert lichess.move_retry_seconds(seconds(10)) == 10
+    assert lichess.move_retry_seconds(seconds(-1)) == 0
+    assert lichess.move_retry_seconds(None) == 60
+
+
 def test_lichess() -> None:
     """Test the lichess communication."""
     token = os.environ.get("LICHESS_BOT_TEST_TOKEN")
