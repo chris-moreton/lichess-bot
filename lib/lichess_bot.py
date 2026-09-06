@@ -725,7 +725,6 @@ def play_game(li: lichess.Lichess,
             quit_after_all_games_finish = config.quit_after_all_games_finish
             stay_in_game = True
             while stay_in_game and (not stop.terminated or quit_after_all_games_finish) and not stop.force_quit:
-                move_attempted = False
                 try:
                     upd = next_update(game_stream)
                     u_type = upd["type"] if upd else "ping"
@@ -741,7 +740,6 @@ def play_game(li: lichess.Lichess,
                             say_hello(conversation, hello, hello_spectators, board)
                             setup_timer = Timer()
                             print_move_number(board)
-                            move_attempted = True
                             engine.play_move(board,
                                              game,
                                              li,
@@ -773,9 +771,15 @@ def play_game(li: lichess.Lichess,
                     elif u_type == "ping" and should_exit_game(board, game, prior_game, li, is_correspondence):
                         stay_in_game = False
                 except (HTTPError, ReadTimeout, RemoteDisconnected, ChunkedEncodingError, RequestsConnectionError,
-                        StopIteration) as e:
-                    stopped = isinstance(e, StopIteration)
-                    stay_in_game = not stopped and (move_attempted or game_is_active(li, game.id))
+                        StopIteration):
+                    if is_game_over(game):
+                        stay_in_game = False
+                    else:
+                        # A requests response iterator cannot be reused reliably after a transport error or EOF.
+                        # Let play_game's outer backoff retry reopen the game stream and rebuild state from the
+                        # authoritative gameFull snapshot. Continuing with the failed iterator can immediately
+                        # produce StopIteration, silently abandon a live game, and cause a time forfeit.
+                        raise
 
             pgn_record = try_get_pgn_game_record(li, config, game, board, engine)
         final_queue_entries(control_queue, correspondence_queue, game, is_correspondence, pgn_record, pgn_queue)

@@ -8,6 +8,7 @@ import traceback
 import datetime
 from queue import Queue
 from requests.models import Response
+from requests.exceptions import ReadTimeout
 from collections.abc import Generator
 from lib.lichess import Lichess as OriginalLichess
 from lib.timer import to_msec
@@ -37,7 +38,8 @@ class GameStream(Response):
 
     def __init__(self,
                  board_queue: Queue[chess.Board],
-                 clock_queue: Queue[tuple[datetime.timedelta, datetime.timedelta, datetime.timedelta]]) -> None:
+                 clock_queue: Queue[tuple[datetime.timedelta, datetime.timedelta, datetime.timedelta]],
+                 fail_after_first_update: list[bool] | None = None) -> None:
         """
         Capture the interprocess queues that will feed the gameStream with game information.
 
@@ -47,6 +49,7 @@ class GameStream(Response):
         """
         self.board_queue = board_queue
         self.clock_queue = clock_queue
+        self.fail_after_first_update = fail_after_first_update
 
     def iter_lines(self, chunk_size: int | None = 512, decode_unicode: bool = False,
                    delimiter: str | bytes | None = None) -> Generator[bytes, None, None]:
@@ -103,6 +106,9 @@ class GameStream(Response):
             if board.move_stack:
                 new_game_state["status"] = "started"
                 yield json.dumps(new_game_state).encode("utf-8")
+                if self.fail_after_first_update and self.fail_after_first_update[0]:
+                    self.fail_after_first_update[0] = False
+                    raise ReadTimeout("simulated live game-stream timeout")
 
     def __enter__(self) -> GameStream:  # noqa: PYI034
         """Enter game stream context."""
@@ -152,7 +158,8 @@ class Lichess(OriginalLichess):
     def __init__(self,
                  move_queue: Queue[chess.Move | None],
                  board_queue: Queue[chess.Board],
-                 clock_queue: Queue[tuple[datetime.timedelta, datetime.timedelta, datetime.timedelta]]) -> None:
+                 clock_queue: Queue[tuple[datetime.timedelta, datetime.timedelta, datetime.timedelta]],
+                 fail_game_stream_once: bool = False) -> None:
         """
         Capture the interprocess queues to distribute them to the eventStream and gameStream instances.
 
@@ -166,6 +173,7 @@ class Lichess(OriginalLichess):
         self.clock_queue = clock_queue
         self.sent_game = False
         self.started_game_stream = False
+        self.fail_after_first_update = [fail_game_stream_once]
 
     def upgrade_to_bot_account(self) -> None:
         """Isn't used in tests."""
@@ -196,7 +204,7 @@ class Lichess(OriginalLichess):
         if self.started_game_stream:
             self.move_queue.put(None)
         self.started_game_stream = True
-        return GameStream(self.board_queue, self.clock_queue)
+        return GameStream(self.board_queue, self.clock_queue, self.fail_after_first_update)
 
     def accept_challenge(self, challenge_id: str) -> None:
         """Isn't used in tests."""

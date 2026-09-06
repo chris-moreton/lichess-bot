@@ -77,7 +77,7 @@ def lichess_org_simulator(move_queue: Queue[chess.Move | None],
     results.put(outcome is not None and outcome.winner == chess.BLACK)
 
 
-def run_bot(raw_config: CONFIG_DICT_TYPE, logging_level: int) -> bool:
+def run_bot(raw_config: CONFIG_DICT_TYPE, logging_level: int, fail_game_stream_once: bool = False) -> bool:
     """
     Start lichess-bot test with a mocked version of the lichess.org site.
 
@@ -92,7 +92,7 @@ def run_bot(raw_config: CONFIG_DICT_TYPE, logging_level: int) -> bool:
     board_queue: Queue[chess.Board] = manager.Queue()
     clock_queue: Queue[tuple[datetime.timedelta, datetime.timedelta, datetime.timedelta]] = manager.Queue()
     move_queue: Queue[chess.Move | None] = manager.Queue()
-    li = test_bot.lichess.Lichess(move_queue, board_queue, clock_queue)
+    li = test_bot.lichess.Lichess(move_queue, board_queue, clock_queue, fail_game_stream_once)
 
     user_profile = li.get_profile()
     username = user_profile["username"]
@@ -133,6 +133,27 @@ def test_uci() -> None:
         CONFIG["engine"]["uci_options"] = {}
         win = run_bot(CONFIG, logging_level)
         logger.info("Finished Testing UCI")
+        assert win
+        time.sleep(0.1)  # Wait for file to be written.
+        assert os.path.isfile(os.path.join(CONFIG["pgn_directory"],
+                                           "bo vs b - zzzzzzzz.pgn"))
+
+
+def test_uci_reconnects_after_live_game_stream_timeout() -> None:
+    """A failed response iterator must be replaced while the game is still in progress."""
+    with open("./config.yml.default") as file:
+        CONFIG = yaml.safe_load(file)
+
+    with tempfile.TemporaryDirectory() as temp:
+        CONFIG["token"] = ""
+        CONFIG["engine"]["dir"] = "test_bot"
+        CONFIG["engine"]["name"] = "uci_engine.py"
+        CONFIG["engine"]["interpreter"] = sys.executable
+        CONFIG["pgn_directory"] = os.path.join(temp, "uci_reconnect_game_record")
+        CONFIG["engine"]["uci_options"] = {}
+
+        win = run_bot(CONFIG, logging_level, fail_game_stream_once=True)
+
         assert win
         time.sleep(0.1)  # Wait for file to be written.
         assert os.path.isfile(os.path.join(CONFIG["pgn_directory"],
