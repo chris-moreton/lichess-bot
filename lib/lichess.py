@@ -70,6 +70,15 @@ class RateLimitedError(RuntimeError):
         self.timeout = timeout
 
 
+class MoveRejectedError(HTTPError):
+    """A move returned HTTP 400 and needs reconciliation with the game stream."""
+
+    def __init__(self, message: str, move: str = "", response: requests.Response | None = None) -> None:
+        """Retain the rejected move and response for game-state reconciliation."""
+        super().__init__(message, response=response)
+        self.move = move
+
+
 def is_new_rate_limit(response: requests.models.Response) -> bool:
     """Check if the status code is 429, which means that we are rate limited."""
     return response.status_code == 429
@@ -409,7 +418,12 @@ class Lichess:
                                      giveup_log_level=logging.DEBUG)(submit)
         try:
             retry()
-        except Exception:
+        except Exception as error:
+            if isinstance(error, HTTPError) and (response := error.response) is not None:
+                logger.warning(f"Move {move_text} for game {game_id} returned HTTP {response.status_code}: "
+                               f"{response.text[:500]!r}")
+                if response.status_code == 400:
+                    raise MoveRejectedError(str(error), move_text, response) from error
             elapsed = time.perf_counter() - started
             logger.exception(f"Move {move_text} for game {game_id} was not confirmed after "
                              f"{attempts} attempt(s) in {elapsed:.3f}s.")

@@ -356,6 +356,9 @@ def lichess_bot_main(li: lichess.Lichess,
                     for game in all_games
                     if game["gameId"] not in startup_correspondence_games}
     low_time_games: list[GameType] = []
+    # active_games also includes reserved challenge slots and games discovered at startup.
+    # Track scheduled workers separately so a replayed gameStart cannot launch a second one.
+    running_games: set[str] = set()
 
     last_check_online_time = Timer(hours(1))
     matchmaker = matchmaking.Matchmaking(li, config, user_profile)
@@ -386,6 +389,7 @@ def lichess_bot_main(li: lichess.Lichess,
                 break
 
             if event["type"] == "local_game_done":
+                running_games.discard(event["game"]["id"])
                 active_games.pop(event["game"]["id"], None)
                 matchmaker.game_done()
                 log_proc_count("Freed", active_games)
@@ -401,7 +405,8 @@ def lichess_bot_main(li: lichess.Lichess,
             elif event["type"] == "challengeDeclined":
                 matchmaker.declined_challenge(event)
             elif event["type"] == "challengeCanceled":
-                active_games.pop(event["challenge"]["id"], None)
+                if event["challenge"]["id"] not in running_games:
+                    active_games.pop(event["challenge"]["id"], None)
                 log_proc_count("Freed", active_games)
             elif event["type"] == "gameStart":
                 matchmaker.accepted_challenge(event)
@@ -412,16 +417,18 @@ def lichess_bot_main(li: lichess.Lichess,
                            startup_correspondence_games,
                            correspondence_queue,
                            active_games,
-                           low_time_games)
+                           low_time_games,
+                           running_games)
 
-            start_low_time_games(low_time_games, active_games, max_games, pool, play_game_args)
+            start_low_time_games(low_time_games, active_games, max_games, pool, play_game_args, running_games)
             check_in_on_correspondence_games(pool,
                                              event,
                                              correspondence_queue,
                                              challenge_queue,
                                              play_game_args,
                                              active_games,
-                                             max_games)
+                                             max_games,
+                                             running_games)
             accept_challenges(li, challenge_queue, active_games, max_games, max_bot_games)
             matchmaker.challenge(active_games, challenge_queue, max_bot_games)
             check_online_status(li, user_profile, last_check_online_time)
@@ -470,7 +477,8 @@ def check_in_on_correspondence_games(pool: POOL_TYPE,
                                      challenge_queue: MULTIPROCESSING_LIST_TYPE,
                                      play_game_args: PlayGameArgsType,
                                      active_games: dict[str, str],
-                                     max_games: int) -> None:
+                                     max_games: int,
+                                     running_games: set[str]) -> None:
     """Start correspondence games."""
     global correspondence_games_to_start
 
@@ -487,18 +495,18 @@ def check_in_on_correspondence_games(pool: POOL_TYPE,
         correspondence_games_to_start -= 1
         correspondence_queue.task_done()
         opponent_name = event["game"].get("opponent", {}).get("username", "")
-        start_game_thread(active_games, game_id, opponent_name, play_game_args, pool)
+        start_game_thread(active_games, game_id, opponent_name, play_game_args, pool, running_games)
 
 
 def start_low_time_games(low_time_games: list[GameType], active_games: dict[str, str], max_games: int,
-                         pool: POOL_TYPE, play_game_args: PlayGameArgsType) -> None:
+                         pool: POOL_TYPE, play_game_args: PlayGameArgsType, running_games: set[str]) -> None:
     """Start the games based on how much time we have left."""
     low_time_games.sort(key=lambda g: g.get("secondsLeft", math.inf))
     while low_time_games and len(active_games) < max_games:
         low_time_game = low_time_games.pop(0)
         game_id = low_time_game["id"]
         opponent_name = low_time_game.get("opponent", {}).get("username", "")
-        start_game_thread(active_games, game_id, opponent_name, play_game_args, pool)
+        start_game_thread(active_games, game_id, opponent_name, play_game_args, pool, running_games)
 
 
 def accept_challenges(li: lichess.Lichess, challenge_queue: MULTIPROCESSING_LIST_TYPE, active_games: dict[str, str],
@@ -563,11 +571,16 @@ def game_is_active(li: lichess.Lichess, game_id: str) -> bool:
 
 
 def start_game_thread(active_games: dict[str, str], game_id: str, opponent_name: str,
-                      play_game_args: PlayGameArgsType, pool: POOL_TYPE) -> None:
+                      play_game_args: PlayGameArgsType, pool: POOL_TYPE, running_games: set[str]) -> None:
     """Start a game thread."""
+    if game_id in running_games:
+        logger.info(f"Ignoring duplicate start for game {game_id}: a worker is already scheduled.")
+        return
+    running_games.add(game_id)
     active_games[game_id] = opponent_name
     log_proc_count("Used", active_games)
-    play_game_args["game_id"] = game_id
+    game_args = play_game_args.copy()
+    game_args["game_id"] = game_id
 
     def game_error_handler(error: BaseException) -> None:
         logger.error("Game ended due to error:", exc_info=error)
@@ -579,9 +592,14 @@ def start_game_thread(active_games: dict[str, str], game_id: str, opponent_name:
                                        "pgn": li.get_game_pgn(game_id),
                                        "complete": not game_is_active(li, game_id)}})
 
-    pool.apply_async(play_game,
-                     kwds=play_game_args,
-                     error_callback=game_error_handler)
+    try:
+        pool.apply_async(play_game,
+                         kwds=game_args,
+                         error_callback=game_error_handler)
+    except Exception:
+        running_games.discard(game_id)
+        active_games.pop(game_id, None)
+        raise
 
 
 def start_game(event: EventType,
@@ -591,7 +609,8 @@ def start_game(event: EventType,
                startup_correspondence_games: list[str],
                correspondence_queue: CORRESPONDENCE_QUEUE_TYPE,
                active_games: dict[str, str],
-               low_time_games: list[GameType]) -> None:
+               low_time_games: list[GameType],
+               running_games: set[str]) -> None:
     """
     Start a game.
 
@@ -615,7 +634,7 @@ def start_game(event: EventType,
         startup_correspondence_games.remove(game_id)
     else:
         opponent_name = event["game"].get("opponent", {}).get("username", "")
-        start_game_thread(active_games, game_id, opponent_name, play_game_args, pool)
+        start_game_thread(active_games, game_id, opponent_name, play_game_args, pool, running_games)
 
 
 def enough_time_to_queue(event: EventType, config: Configuration) -> bool:
@@ -682,7 +701,8 @@ def play_game(li: lichess.Lichess,
     thread_logging_configurer(logging_queue)
     logger = logging.getLogger(__name__)
 
-    with li.get_game_stream(game_id) as response:
+    with contextlib.ExitStack() as streams:
+        response = streams.enter_context(li.get_game_stream(game_id))
         lines = response.iter_lines()
 
         # Initial response of stream will be the full game info. Store it.
@@ -770,6 +790,26 @@ def play_game(li: lichess.Lichess,
                         prior_game = copy.deepcopy(game)
                     elif u_type == "ping" and should_exit_game(board, game, prior_game, li, is_correspondence):
                         stay_in_game = False
+                except lichess.MoveRejectedError as error:
+                    # Do not replay a rejected POST. Replace the stream to learn whether the move
+                    # was already accepted or the game ended while the engine was thinking.
+                    streams.close()
+                    response = streams.enter_context(li.get_game_stream(game_id))
+                    lines = response.iter_lines()
+                    snapshot = json.loads(next(lines).decode("utf-8"))
+                    new_state = snapshot["state"]
+                    if new_state["moves"] == game.state["moves"] and new_state["status"] == game.state["status"]:
+                        logger.error(f"Move {error.move} rejected in unchanged game {game_id}; "
+                                     "refusing to repeat the same submission.")
+                        raise
+                    old_moves = game.state["moves"].split()
+                    new_moves = new_state["moves"].split()
+                    if new_moves[:len(old_moves) + 1] != [*old_moves, error.move]:
+                        engine.discard_last_move_commentary()
+                    logger.info(f"Reconciled rejected move {error.move} for game {game_id}: "
+                                f"status={new_state['status']}, plies={len(old_moves)}->{len(new_moves)}.")
+                    game_stream = itertools.chain([json.dumps(new_state).encode("utf-8")], lines)
+                    prior_game = None
                 except (HTTPError, ReadTimeout, RemoteDisconnected, ChunkedEncodingError, RequestsConnectionError,
                         StopIteration):
                     if is_game_over(game):
