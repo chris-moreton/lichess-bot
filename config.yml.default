@@ -180,6 +180,7 @@ challenge:                         # Incoming challenges.
 # min_rating: 0                   # Minimum rating of the challenger to accept a challenge.
 # max_rating: 4000                # Maximum rating of the challenger to accept a challenge. The maximum rating in lichess is 4000.
 # rating_difference: 300          # Maximum rating difference between the bot and the challenger. Overrides min_rating and max_rating if set.
+# max_rating_drop: 400            # Refuse challengers more than this many points below us; does not impose an upper limit.
   bullet_requires_increment: false # Require that bullet game challenges from bots have a non-zero increment
   max_simultaneous_games_per_user: 5  # Maximum number of simultaneous games with the same user
 

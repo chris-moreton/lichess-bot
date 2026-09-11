@@ -217,6 +217,7 @@ will precede the `go` command to start thinking with `sd 5`. The other `go_comma
   - `min_rating`: The minimum rating of the challenger to accept a challenge. The default is 0.
   - `max_rating`: The maximum rating of the challenger to accept a challenge. The maximum rating in lichess is 4000. The default is 4000.
   - `rating_difference`: The maximum difference in rating between the bot's rating and the challenger's rating. If set, this further restricts the range defined by `min_rating` and `max_rating`.
+  - `max_rating_drop`: The maximum number of rating points an incoming challenger may be below the bot. For example, 400 accepts a challenger exactly 400 points below but declines one 401 points below. This adds no upper rating limit; other configured rating limits still apply. Uses the bot's rating from the challenge event for that performance category, falling back to its startup profile if unavailable. Disabled by default (`null`).
 
 ## Greeting
 - `greeting`: Send messages via chat to the bot's opponent. The string `{me}` will be replaced by the bot's lichess account name. The string `{opponent}` will be replaced by the opponent's lichess account name. Any other word between curly brackets will be removed. If you want to put a curly bracket in the message, use two: `{{` or `}}`.

@@ -96,6 +96,7 @@ class Challenge:
         min_rating: int = challenge_cfg.min_rating
         max_rating: int = challenge_cfg.max_rating
         rating_diff: int | None = challenge_cfg.rating_difference
+        max_rating_drop: int | None = challenge_cfg.max_rating_drop
 
         if rating_diff is not None:
             bot_rating = user_profile.get("perfs", {}).get(self.perf_name.lower(), {}).get("rating")
@@ -103,6 +104,17 @@ class Challenge:
                 min_rating = max(min_rating, bot_rating - rating_diff)
                 max_rating = min(max_rating, bot_rating + rating_diff)
 
+        if max_rating_drop is not None:
+            # Challenge events contain our current rating for this performance category;
+            # the profile was fetched at startup and may be stale after several games.
+            bot_rating = self.challenge_target.rating or user_profile.get("perfs", {}).get(
+                self.perf_name.lower(), {}).get("rating")
+            if bot_rating:
+                min_rating = max(min_rating, bot_rating - max_rating_drop)
+
+        if challenger_rating < min_rating:
+            logger.info(f"Declining {self}: challenger rating {challenger_rating} is below "
+                        f"the {self.perf_name} minimum of {min_rating}.")
         return min_rating <= challenger_rating <= max_rating
 
     def is_supported_recent(self, config: Configuration, recent_bot_challenges: defaultdict[str, list[Timer]]) -> bool:

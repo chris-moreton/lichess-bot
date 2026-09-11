@@ -222,6 +222,7 @@ def insert_default_values(CONFIG: CONFIG_DICT_TYPE) -> None:
     set_config_default(CONFIG, "challenge", key="min_rating", default=0, force_empty_values=True)
     set_config_default(CONFIG, "challenge", key="max_rating", default=4000, force_empty_values=True)
     set_config_default(CONFIG, "challenge", key="rating_difference", default=None)
+    set_config_default(CONFIG, "challenge", key="max_rating_drop", default=None)
     set_config_default(CONFIG, "challenge", key="max_simultaneous_games_per_user", default=5)
     set_config_default(CONFIG, "correspondence", key="checkin_period", default=600)
     set_config_default(CONFIG, "correspondence", key="move_time", default=60, force_empty_values=True)
@@ -344,6 +345,9 @@ def validate_config(CONFIG: CONFIG_DICT_TYPE) -> None:
     config_warn(CONFIG["challenge"].get("rating_difference") is None
                 or CONFIG["challenge"].get("rating_difference", 0) >= 0,
                 "challenge.rating_difference < 0 will result in no challenges being accepted.")
+    max_rating_drop = CONFIG["challenge"].get("max_rating_drop")
+    config_assert(max_rating_drop is None or isinstance(max_rating_drop, int) and max_rating_drop >= 0,
+                  "challenge.max_rating_drop must be a non-negative integer or null.")
 
     matchmaking = CONFIG["matchmaking"]
     matchmaking_enabled = matchmaking["allow_matchmaking"]
